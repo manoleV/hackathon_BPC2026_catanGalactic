@@ -1,279 +1,434 @@
-#include <iostream>
-#include <vector>
-#include <string>
-#include <map>
-#include <set>
-#include <algorithm>
-
+#include <bits/stdc++.h>
 using namespace std;
+typedef long long ll;
 
-struct Hex {
-    int component;
-    int se;
-    int nodes[6];
-};
+// ── constants ─────────────────────────────────────────────────────────────────
+const int NUM_COMP  = 5;
+const int FIXED_N   = 54;
+const int FIXED_H   = 19;
+const int NUM_CONV  = 6;   // always C0,C1,C2,C3,C4,C31
 
-int main() {
-    // Optimizare vitală pentru viteza I/O
-    ios::sync_with_stdio(false);
-    cin.tie(nullptr);
+enum Comp { ENERGY=0, WATER=1, DATA=2, RAM=3, GPU=4 };
 
-    int B;
-    if (!(cin >> B)) return 0;
+// ── structures ────────────────────────────────────────────────────────────────
+struct Hex  { int comp, se, nd[6]; };
+struct Conv { int type; vector<int> nodes; };
 
-    while (B--) {
-        int Z;
-        if (!(cin >> Z)) break;
+// ── game ─────────────────────────────────────────────────────────────────────
+struct Game {
+    int Z;
+    Hex  hex[FIXED_H];
+    Conv conv[NUM_CONV];
 
-        vector<Hex> hexes(19);
-        vector<vector<pair<int, int>>> node_facs(54);
+    // graph
+    int M;
+    vector<pair<int,int>> edges;
+    map<pair<int,int>,int> edge_map;
+    vector<int> nadj[FIXED_N];   // adjacent nodes
+    vector<int> nedge[FIXED_N];  // incident edge indices
+    vector<int> nhex[FIXED_N];   // non-trash hex indices touching node
 
-        for (int i = 0; i < 19; i++) {
-            cin >> hexes[i].component >> hexes[i].se;
-            for (int j = 0; j < 6; j++) {
-                cin >> hexes[i].nodes[j];
-                if (hexes[i].component != 5) {
-                    node_facs[hexes[i].nodes[j]].push_back({hexes[i].component, hexes[i].se});
-                }
-            }
+    // converter lookup: nc[v][0-4]=C0-C4, nc[v][5]=C31
+    bool nc[FIXED_N][6];
+
+    // game state
+    int  bld[FIXED_N];   // 0 = no DC, >0 = level
+    vector<bool> cable;
+    ll   res[NUM_COMP];
+    
+    // logic flags
+    bool is_endgame = false;
+
+    // ── parsing ───────────────────────────────────────────────────────────────
+    void parse(istream& in) {
+        in >> Z;
+        for (int i = 0; i < FIXED_H; i++) {
+            in >> hex[i].comp >> hex[i].se;
+            for (int j = 0; j < 6; j++) in >> hex[i].nd[j];
         }
-
-        map<int, set<string>> node_converters;
-        for (int i = 0; i < 6; i++) {
+        
+        // FIX DEADLOCK: Citim fix cele 6 convertoare pentru a nu consuma token-ul pentru Ziua 1
+        for (int i = 0; i < NUM_CONV; i++) {
             string cx;
             int count;
-            cin >> cx >> count;
+            in >> cx >> count;
+            conv[i].type = stoi(cx.substr(1));
+            conv[i].nodes.resize(count);
             for (int j = 0; j < count; j++) {
-                int node;
-                cin >> node;
-                node_converters[node].insert(cx);
+                in >> conv[i].nodes[j];
             }
-        }
-
-        vector<set<int>> adj(54);
-        for (int i = 0; i < 19; i++) {
-            for (int j = 0; j < 6; j++) {
-                int u = hexes[i].nodes[j];
-                int v = hexes[i].nodes[(j + 1) % 6];
-                adj[u].insert(v);
-                adj[v].insert(u);
-            }
-        }
-
-        // Calculează de câte ori pică zarul dintr-un total de 36 posibilități (matematica din Catan)
-        auto probabilitate_zar = [](int se) -> int {
-            if (se < 2 || se > 12) return 0;
-            int ways[13] = {0, 0, 1, 2, 3, 4, 5, 6, 5, 4, 3, 2, 1};
-            return ways[se];
-        };
-
-        // Scorul ia în calcul probabilitatea de a primi resurse!
-        auto score = [&](int u) -> int {
-            int s = 0;
-            for (auto &f : node_facs[u]) {
-                int prob = probabilitate_zar(f.second);
-                if (f.first == 3 || f.first == 4) s += prob * 20; // RAM și GPU multiplicat cu probabilitatea
-                else s += prob * 5; // Alte resurse (mai puțin importante, dar bune la schimb)
-            }
-            if (node_converters[u].count("C3")) s += 150; // Portul de RAM e cel mai valoros
-            if (node_converters[u].count("C4")) s += 150; // Portul de GPU
-            if (node_converters[u].count("C31")) s += 40; 
-            return s;
-        };
-
-        // --- FAZA DE PLASARE INIȚIALĂ ---
-        int dc1 = -1, best = -1;
-        for (int i = 0; i < 54; i++) {
-            int s = score(i);
-            if (s > best) {
-                best = s;
-                dc1 = i;
-            }
-        }
-
-        int dc2 = -1;
-        best = -1;
-        for (int i = 0; i < 54; i++) {
-            if (i == dc1 || adj[dc1].count(i)) continue; // Regula distanței
-            int s = score(i);
-            if (s > best) {
-                best = s;
-                dc2 = i;
-            }
-        }
-
-        if (dc1 == -1) dc1 = 0;
-        if (dc2 == -1) {
-            for (int i = 0; i < 54; i++) {
-                if (i != dc1 && !adj[dc1].count(i)) { dc2 = i; break; }
-            }
-        }
-
-        auto safe_neighbor = [&](int u) -> int {
-            if (!adj[u].empty()) return *adj[u].begin();
-            return (u + 1) % 54;
-        };
-
-        int cb1_v = safe_neighbor(dc1);
-        int cb2_v = safe_neighbor(dc2);
-
-        cout << "BUILD_DC " << dc1 << "\n";
-        cout << "BUILD_DC " << dc2 << "\n";
-        cout << "BUILD_CABLE " << dc1 << " " << cb1_v << "\n";
-        cout << "BUILD_CABLE " << dc2 << " " << cb2_v << "\n";
-        cout.flush();
-
-        set<int> my_dcs = {dc1, dc2};
-        map<int, int> dc_levels;
-        dc_levels[dc1] = 1;
-        dc_levels[dc2] = 1;
-
-        set<pair<int, int>> my_cables = {
-            {min(dc1, cb1_v), max(dc1, cb1_v)}, 
-            {min(dc2, cb2_v), max(dc2, cb2_v)}
-        };
-        set<int> connected_nodes = {dc1, cb1_v, dc2, cb2_v};
-
-        // --- BUCLA DE JOC ZILNICĂ ---
-        for (int z = 1; z <= Z; ++z) {
-            int current_se;
-            long long comp[5];
-            cin >> current_se;
-            for (int i = 0; i < 5; ++i) cin >> comp[i];
-
-            vector<string> daily_commands;
-
-            // Funcție dinamică pentru a afla costul de conversie la momentul actual
-            auto get_cost = [&](int res_id) -> int {
-                bool has_spec = false, has_gen = false;
-                string spec_c = "C" + to_string(res_id);
-                for (int dc : my_dcs) {
-                    if (node_converters[dc].count(spec_c)) has_spec = true;
-                    if (node_converters[dc].count("C31")) has_gen = true;
-                }
-                if (has_spec) return 2;
-                if (has_gen) return 3;
-                return 4;
-            };
-
-            // 1. EFECTUL DE PÂLNIE (Ardem resursele slabe pentru RAM și GPU)
-            for (int src = 0; src <= 2; ++src) { // 0=Energie, 1=Apă, 2=Date
-                int cost = get_cost(src);
-                // Păstrăm fix 1 bucată din fiecare pentru o eventuală expansiune viitoare
-                while (comp[src] >= cost + 1) { 
-                    int dest = (comp[3] <= comp[4]) ? 3 : 4; // Umplem ce ne lipsește mai mult
-                    daily_commands.push_back("CONVERT " + to_string(src) + " " + to_string(dest));
-                    comp[src] -= cost;
-                    comp[dest] += 1;
-                }
-            }
-
-            // Echilibrare RAM - GPU (Dacă avem dezechilibre uriașe, convertim între ele)
-            int cost_ram = get_cost(3);
-            while (comp[3] >= comp[4] + cost_ram + 2) {
-                daily_commands.push_back("CONVERT 3 4");
-                comp[3] -= cost_ram; comp[4]++;
-            }
-            int cost_gpu = get_cost(4);
-            while (comp[4] >= comp[3] + cost_gpu + 2) {
-                daily_commands.push_back("CONVERT 4 3");
-                comp[4] -= cost_gpu; comp[3]++;
-            }
-
-            // 2. FAZA DE UPGRADE (Maximizarea Producției)
-            bool upgraded_this_turn = true;
-            while (upgraded_this_turn) {
-                upgraded_this_turn = false;
-                int best_upgrade_target = -1;
-                int min_level = 1e9; // Căutăm cel mai ieftin upgrade (nivelul cel mai mic)
-
-                for (int dc : my_dcs) {
-                    int L = dc_levels[dc];
-                    if (comp[3] >= L + 1 && comp[4] >= L + 2) {
-                        // Vrem să dăm upgrade primului care e cel mai ieftin
-                        if (L < min_level) {
-                            min_level = L;
-                            best_upgrade_target = dc;
-                        }
-                    }
-                }
-
-                if (best_upgrade_target != -1) {
-                    daily_commands.push_back("UPGRADE_DC " + to_string(best_upgrade_target));
-                    comp[3] -= (min_level + 1);
-                    comp[4] -= (min_level + 2);
-                    dc_levels[best_upgrade_target]++;
-                    upgraded_this_turn = true; // Repetăm dacă ne mai permitem alt upgrade
-                }
-            }
-
-            // 3. FAZA DE EXPANSIUNE (Doar dacă am terminat de upgadat și avem resturi)
-            if (comp[0] >= 1 && comp[1] >= 1 && comp[2] >= 1 && comp[3] >= 1) {
-                int target_dc = -1;
-                int best_expansion_score = -1;
-
-                for (int node : connected_nodes) {
-                    if (my_dcs.count(node)) continue;
-                    bool valid = true;
-                    for (int v : adj[node]) {
-                        if (my_dcs.count(v)) { valid = false; break; }
-                    }
-
-                    if (valid) {
-                        int s = score(node);
-                        // Extindem doar dacă nodul merită (are potențial de producție minim)
-                        if (s > best_expansion_score && s > 20) { 
-                            best_expansion_score = s;
-                            target_dc = node;
-                        }
-                    }
-                }
-
-                if (target_dc != -1) {
-                    daily_commands.push_back("BUILD_DC " + to_string(target_dc));
-                    my_dcs.insert(target_dc);
-                    dc_levels[target_dc] = 1;
-                    comp[0]--; comp[1]--; comp[2]--; comp[3]--;
-                }
-            }
-
-            // 4. PRELUNGIREA CABLURILOR (Dacă mai avem Energie și Apă)
-            while (comp[0] >= 1 && comp[1] >= 1) {
-                int u_next = -1, v_next = -1;
-                int best_cable_score = -1;
-
-                for (int u : connected_nodes) {
-                    for (int v : adj[u]) {
-                        pair<int, int> edge = {min(u, v), max(u, v)};
-                        if (!my_cables.count(edge)) {
-                            int s = score(v);
-                            if (s > best_cable_score) {
-                                best_cable_score = s;
-                                u_next = u;
-                                v_next = v;
-                            }
-                        }
-                    }
-                }
-
-                if (u_next != -1 && best_cable_score > 0) { // Construim doar înspre zone bune
-                    daily_commands.push_back("BUILD_CABLE " + to_string(u_next) + " " + to_string(v_next));
-                    my_cables.insert({min(u_next, v_next), max(u_next, v_next)});
-                    connected_nodes.insert(v_next);
-                    comp[0]--; comp[1]--;
-                } else {
-                    break;
-                }
-            }
-
-            // Trimitem tot batch-ul de comenzi din ziua respectivă
-            cout << daily_commands.size() << "\n";
-            for (const string& cmd : daily_commands) {
-                cout << cmd << "\n";
-            }
-            cout.flush();
         }
     }
 
-    return 0;
+    // ── derive graph & lookup tables ──────────────────────────────────────────
+    void derive() {
+        edges.clear(); edge_map.clear();
+        for (int v = 0; v < FIXED_N; v++) {
+            nadj[v].clear(); nedge[v].clear(); nhex[v].clear();
+        }
+        memset(nc, 0, sizeof(nc));
+        memset(bld, 0, sizeof(bld));
+
+        for (int h = 0; h < FIXED_H; h++) {
+            for (int j = 0; j < 6; j++) {
+                int u = hex[h].nd[j], v = hex[h].nd[(j+1)%6];
+                auto key = make_pair(min(u,v), max(u,v));
+                if (!edge_map.count(key)) {
+                    edge_map[key] = (int)edges.size();
+                    edges.push_back(key);
+                }
+            }
+            if (hex[h].comp != 5)   // non-trash
+                for (int j = 0; j < 6; j++)
+                    nhex[hex[h].nd[j]].push_back(h);
+        }
+        M = (int)edges.size();
+        cable.assign(M, false);
+
+        for (int i = 0; i < M; i++) {
+            int u = edges[i].first;
+            int v = edges[i].second;
+            nadj[u].push_back(v); nedge[u].push_back(i);
+            nadj[v].push_back(u); nedge[v].push_back(i);
+        }
+
+        for (int i = 0; i < NUM_CONV; i++) {
+            int ci = (conv[i].type == 31) ? 5 : conv[i].type;
+            for (int v : conv[i].nodes) nc[v][ci] = true;
+        }
+    }
+
+    // ── helpers ───────────────────────────────────────────────────────────────
+
+    int prob(int se) const {
+        if (se < 2 || se > 12) return 0;
+        static const int ways[] = {0, 0, 1, 2, 3, 4, 5, 6, 5, 4, 3, 2, 1};
+        return ways[se];
+    }
+
+    int node_score(int v) const {
+        int score = 0;
+        set<int> seen_comp;
+        for (int h : nhex[v]) {
+            int p = prob(hex[h].se);
+            if (hex[h].comp == RAM || hex[h].comp == GPU) score += p * 20;
+            else score += p * 5;
+            seen_comp.insert(hex[h].comp);
+        }
+        score += (int)seen_comp.size() * 10;
+        if (nc[v][5]) score += 30;           
+        if (nc[v][RAM]) score += 100;        
+        if (nc[v][GPU]) score += 100;        
+        return score;
+    }
+
+    bool cable_connected(int v) const {
+        for (int e : nedge[v]) if (cable[e]) return true;
+        return false;
+    }
+
+    bool dist_ok(int v) const {
+        if (bld[v]) return false;
+        for (int u : nadj[v]) if (bld[u]) return false;
+        return true;
+    }
+
+    int conv_rate(int t) const {
+        for (int v = 0; v < FIXED_N; v++)
+            if (bld[v] && nc[v][t]) return 2;
+        for (int v = 0; v < FIXED_N; v++)
+            if (bld[v] && nc[v][5]) return 3;
+        return 4;
+    }
+
+    void do_build_dc(int v, vector<string>& acts) {
+        bld[v] = 1;
+        res[ENERGY]--; res[WATER]--; res[DATA]--; res[RAM]--;
+        acts.push_back("BUILD_DC " + to_string(v));
+    }
+
+    void do_build_cable(int ei, vector<string>& acts) {
+        cable[ei] = true;
+        res[ENERGY]--; res[WATER]--;
+        int u = edges[ei].first;
+        int v = edges[ei].second;
+        acts.push_back("BUILD_CABLE " + to_string(u) + " " + to_string(v));
+    }
+
+    void do_convert(int give, int get, vector<string>& acts) {
+        int rate = conv_rate(give);
+        res[give] -= rate; res[get]++;
+        acts.push_back("CONVERT " + to_string(give) + " " + to_string(get));
+    }
+
+    void do_upgrade(int v, vector<string>& acts) {
+        int lvl = bld[v];
+        int target = lvl + 1;
+        res[RAM] -= target; res[GPU] -= (target + 1);
+        bld[v] = target;
+        acts.push_back("UPGRADE_DC " + to_string(v));
+    }
+
+    bool can_afford_upgrade(int v) const {
+        int target = bld[v] + 1;
+        return res[RAM] >= target && res[GPU] >= (target + 1);
+    }
+
+    bool convert_to_afford(const int target[NUM_COMP], vector<string>& acts) {
+        for (int need = 0; need < NUM_COMP; need++) {
+            while (res[need] < (ll)target[need]) {
+                int best_give = -1;
+                ll best_surplus = LLONG_MIN;
+                for (int give = 0; give < NUM_COMP; give++) {
+                    if (give == need) continue;
+                    int rate = conv_rate(give);
+                    if (res[give] - rate < (ll)target[give]) continue;
+                    
+                    // Protecție supremă pe parcursul jocului: interzicem topirea RAM/GPU!
+                    if (!is_endgame && (give == RAM || give == GPU) && need != RAM && need != GPU) {
+                        continue; 
+                    }
+
+                    ll surplus = res[give] - rate - (ll)target[give];
+                    
+                    if (surplus > best_surplus) {
+                        best_surplus = surplus;
+                        best_give = give;
+                    }
+                }
+                if (best_give < 0) return false;
+                do_convert(best_give, need, acts);
+            }
+        }
+        return true;
+    }
+
+    bool node_produces(int v, int comp_type) const {
+        for (int h : nhex[v]) if (hex[h].comp == comp_type) return true;
+        return false;
+    }
+
+    int pair_score(int v1, int v2) const {
+        bool has_e = node_produces(v1,ENERGY) || node_produces(v2,ENERGY);
+        bool has_w = node_produces(v1,WATER)  || node_produces(v2,WATER);
+        bool has_r = node_produces(v1,RAM) || node_produces(v2,RAM);
+        int penalty = (has_e ? 0 : 30) + (has_w ? 0 : 30) + (has_r ? 0 : 20);
+        return node_score(v1) + node_score(v2) - penalty;
+    }
+
+    // ── initial placement ─────────────────────────────────────────────────────
+    void initial_placement(ostream& out) {
+        vector<int> order(FIXED_N);
+        iota(order.begin(), order.end(), 0);
+        sort(order.begin(), order.end(), [&](int a, int b){
+            return node_score(a) > node_score(b);
+        });
+
+        int top = min(25, FIXED_N);
+        int best_ps = -1, v1 = order[0], v2 = -1;
+        for (int i = 0; i < top; i++) {
+            int a = order[i];
+            set<int> adj_a(nadj[a].begin(), nadj[a].end());
+            for (int j = i+1; j < top; j++) {
+                int b = order[j];
+                if (adj_a.count(b)) continue;
+                int ps = pair_score(a, b);
+                if (ps > best_ps) { best_ps = ps; v1 = a; v2 = b; }
+            }
+        }
+        if (v2 < 0) {
+            set<int> adj1(nadj[v1].begin(), nadj[v1].end());
+            for (int v : order) {
+                if (v == v1 || adj1.count(v)) continue;
+                v2 = v; break;
+            }
+        }
+
+        bld[v1] = bld[v2] = 1;
+        out << "BUILD_DC " << v1 << "\n";
+        out << "BUILD_DC " << v2 << "\n";
+
+        auto best_cable_from = [&](int dc, int exclude_edge) {
+            int best_e = -1, best_val = -1;
+            for (int i = 0; i < (int)nadj[dc].size(); i++) {
+                int e = nedge[dc][i];
+                if (e == exclude_edge) continue;
+                int u = nadj[dc][i];
+                int val = node_score(u);
+                for (int w : nadj[u]) {
+                    if (w != dc) val = max(val, node_score(u) + node_score(w) / 2);
+                }
+                if (val > best_val) { best_val = val; best_e = e; }
+            }
+            return best_e;
+        };
+        int e1 = best_cable_from(v1, -1);
+        int e2 = best_cable_from(v2, e1);
+        cable[e1] = cable[e2] = true;
+        out << "BUILD_CABLE " << edges[e1].first  << " " << edges[e1].second << "\n";
+        out << "BUILD_CABLE " << edges[e2].first  << " " << edges[e2].second << "\n";
+        out.flush();
+    }
+
+    bool in_network(int v) const {
+        return bld[v] || cable_connected(v);
+    }
+
+    int find_best_cable_to_build() {
+        vector<int> dist(FIXED_N, INT_MAX);
+        vector<int> par(FIXED_N, -1);
+        vector<int> par_edge(FIXED_N, -1);
+        deque<int> q;
+
+        for (int v = 0; v < FIXED_N; v++) {
+            if (in_network(v)) { dist[v] = 0; q.push_back(v); }
+        }
+        while (!q.empty()) {
+            int u = q.front(); q.pop_front();
+            for (int i = 0; i < (int)nadj[u].size(); i++) {
+                int v = nadj[u][i];
+                int e = nedge[u][i];
+                int w = cable[e] ? 0 : 1;
+                if (dist[u] + w < dist[v]) {
+                    dist[v] = dist[u] + w;
+                    par[v] = u; par_edge[v] = e;
+                    if (w == 0) q.push_front(v);
+                    else        q.push_back(v);
+                }
+            }
+        }
+
+        int best_edge = -1;
+        float best_val = -1.f;
+        for (int v = 0; v < FIXED_N; v++) {
+            if (dist[v] == 0 || dist[v] == INT_MAX) continue;
+            if (dist[v] > 3) continue;
+            if (!dist_ok(v)) continue;
+            
+            if (!is_endgame && node_score(v) < 15) continue; 
+            
+            float val = 0;
+            if (is_endgame) val = 100.0f / dist[v]; 
+            else val = (float)node_score(v) / (dist[v] * dist[v]); 
+
+            if (val > best_val) {
+                best_val = val;
+                int cur = v;
+                while (dist[par[cur]] > 0) cur = par[cur];
+                best_edge = par_edge[cur];
+            }
+        }
+        return best_edge;
+    }
+
+    // ── per-day strategy ──────────────────────────────────────────────────────
+    void play_day(ostream& out) {
+        vector<string> acts;
+        static const int cost_dc[]    = {1,1,1,1,0};
+        static const int cost_cable[] = {1,1,0,0,0};
+
+        bool progress = true;
+        while (progress) {
+            progress = false;
+
+            // 1. BUILD_DC 
+            {
+                int best = -1, best_sc = -1;
+                for (int v = 0; v < FIXED_N; v++) {
+                    if (cable_connected(v) && dist_ok(v)) {
+                        int sc = node_score(v);
+                        if (sc > best_sc) { best_sc = sc; best = v; }
+                    }
+                }
+                if (best >= 0) {
+                    ll snap[NUM_COMP]; for(int i=0;i<NUM_COMP;i++) snap[i]=res[i];
+                    vector<string> conv_acts;
+                    if (convert_to_afford(cost_dc, conv_acts)) {
+                        for (auto& a : conv_acts) acts.push_back(a);
+                        do_build_dc(best, acts);
+                        progress = true; continue;
+                    }
+                    for(int i=0;i<NUM_COMP;i++) res[i]=snap[i];
+                }
+            }
+
+            bool has_good_dc_spot = false;
+            for (int v = 0; v < FIXED_N; v++) {
+                if (cable_connected(v) && dist_ok(v) && (is_endgame || node_score(v) >= 15)) {
+                    has_good_dc_spot = true; break;
+                }
+            }
+
+            // 2. BUILD_CABLE
+            if (!has_good_dc_spot || is_endgame) {
+                int e = find_best_cable_to_build();
+                if (e >= 0 && !cable[e]) {
+                    ll snap[NUM_COMP]; for(int i=0;i<NUM_COMP;i++) snap[i]=res[i];
+                    vector<string> conv_acts;
+                    if (convert_to_afford(cost_cable, conv_acts)) {
+                        for (auto& a : conv_acts) acts.push_back(a);
+                        do_build_cable(e, acts);
+                        progress = true; continue;
+                    }
+                    for(int i=0;i<NUM_COMP;i++) res[i]=snap[i];
+                }
+            }
+
+            // 3. UPGRADE_DC
+            if (!is_endgame) {
+                int best_v = -1, best_lvl = INT_MAX;
+                for (int v = 0; v < FIXED_N; v++) {
+                    if (bld[v] && bld[v] < best_lvl) { best_lvl = bld[v]; best_v = v; }
+                    else if (bld[v] && bld[v] == best_lvl && node_score(v) > node_score(best_v)) {
+                        best_v = v;
+                    }
+                }
+                if (best_v >= 0) {
+                    if (can_afford_upgrade(best_v)) {
+                        do_upgrade(best_v, acts); progress = true;
+                    } else if (!has_good_dc_spot) {
+                        int cost_upg[NUM_COMP] = {0, 0, 0, best_lvl+1, best_lvl+2};
+                        ll snap[NUM_COMP]; for(int i=0;i<NUM_COMP;i++) snap[i]=res[i];
+                        vector<string> conv_acts;
+                        if (convert_to_afford(cost_upg, conv_acts)) {
+                            for (auto& a : conv_acts) acts.push_back(a);
+                            do_upgrade(best_v, acts);
+                            progress = true;
+                        } else {
+                            for(int i=0;i<NUM_COMP;i++) res[i]=snap[i];
+                        }
+                    }
+                }
+            }
+        }
+
+        out << acts.size() << "\n";
+        for (auto& a : acts) out << a << "\n";
+        out.flush();
+    }
+
+    // ── main loop ─────────────────────────────────────────────────────────────
+    void solve(istream& in, ostream& out) {
+        parse(in);
+        derive();
+        initial_placement(out);
+
+        for (int z = 1; z <= Z; z++) {
+            is_endgame = (Z - z <= 15);
+            int se; in >> se;
+            for (int i = 0; i < NUM_COMP; i++) in >> res[i];
+            play_day(out);
+        }
+    }
+};
+
+int main() {
+    ios::sync_with_stdio(false);
+    cin.tie(nullptr);
+    int G; cin >> G;
+    for (int g = 0; g < G; g++) {
+        if (!cin) break;
+        Game game;
+        game.solve(cin, cout);
+    }
 }
