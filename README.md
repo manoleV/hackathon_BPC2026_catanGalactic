@@ -1,0 +1,2 @@
+# hackathon_BPC2026_catanGalactic
+Hacathon bitDefender 2026
